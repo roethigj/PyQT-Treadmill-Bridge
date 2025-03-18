@@ -51,7 +51,7 @@ class WriteEmitter(QThread):
 class BleCentral:
     QLoggingCategory.setFilterRules("qt.bluetooth* = true")
 
-    def __init__(self, local_device=None, **kwargs):
+    def __init__(self, local_device=None, gui=None, **kwargs):
         super(BleCentral, self).__init__()
         self.blacklist_address = kwargs.get('blacklist_address', None)
         self.remote_devices = []
@@ -80,16 +80,18 @@ class BleCentral:
         self.connection_parameters.setSupervisionTimeout(14500)
 
         self.emitter = WriteEmitter(parent=None, runner=True)
+        self.gui = gui
 
     def run(self):
         # self.device_handler.set_device(None)
         self.emitter.start()
+        self.emitter.emit_central_output("Scanning for FTMS devices...")
+
         self.device_discovery_agent = QBluetoothDeviceDiscoveryAgent(self.local_device)
         self.device_discovery_agent.setLowEnergyDiscoveryTimeout(4000)
         self.device_discovery_agent.deviceDiscovered.connect(self.add_device)
         self.device_discovery_agent.finished.connect(self.scan_finished)
         self.device_discovery_agent.errorOccurred.connect(self.error_occurred)
-
         self.device_discovery_agent.start(QBluetoothDeviceDiscoveryAgent.LowEnergyMethod)
 
     def error_occurred(self, error):
@@ -103,28 +105,52 @@ class BleCentral:
             return
         self.remote_devices.append(device)
 
-        for services in device.serviceUuids():
-            if services == QBluetoothUuid(0x1826):
-                self.device_discovery_agent.stop()
-                self.scan_finished()
+        #for services in device.serviceUuids():
+        #    if services == QBluetoothUuid(0x1826):
+        #        # self.device_discovery_agent.stop()
+        #        self.scan_finished()
 
     def scan_finished(self):
         self.device_discovery_agent.stop()
         print("Scan finished")
-        ftms_found = False
+        # ftms_found = False
+        ftms_devices = []
+
         if self.remote_devices:
             print(f"Found BT devices: {len(self.remote_devices)}")
             for device in self.remote_devices:
                 print(f"d {device.address()} b {self.blacklist_address}")
                 for services in device.serviceUuids():
                     if services == QBluetoothUuid(0x1826):
-                        self.connect_to_service(device.address())
-                        ftms_found = True
-            if not ftms_found:
-                self.emitter.emit_central_output("FTMS device not found.")
+                        # self.connect_to_service(device.address())
+                        # ftms_found = True
+                        ftms_devices.append(device)
+        if len(ftms_devices) > 1:
+            self.emitter.emit_central_output("Multiple FTMS devices found. Please select one:")
+            print(len(ftms_devices))
+            selected_index = self.get_user_selection(ftms_devices)
+
+            if selected_index is not None:
+                # self.device_discovery_agent.stop()
+                self.connect_to_service(ftms_devices[selected_index].address())
+            else:
+                self.emitter.emit_central_output("No device selected.")
                 self.emitter.emit_ftms_co_signal(False)
+        elif len(ftms_devices) == 1:
+             self.connect_to_service(ftms_devices[0].address())
+             print("wait for more")
         else:
-            self.emitter.emit_central_output("No BT devices found.")
+            self.emitter.emit_central_output("No FTMS devices found.")
+            self.emitter.emit_ftms_co_signal(False)
+            #if not ftms_found:
+            #    self.emitter.emit_central_output("FTMS device not found.")
+            #    self.emitter.emit_ftms_co_signal(False)
+#        else:
+#            self.emitter.emit_central_output("No BT devices found.")
+    def get_user_selection(self, num_devices):
+        if self.gui:
+            return self.gui.get_user_selection(num_devices)
+        return None
 
     def connect_to_service(self, address):
         self.device_discovery_agent.stop()
@@ -202,6 +228,15 @@ class BleCentral:
         if switch == QLowEnergyService.RemoteServiceDiscovering:
             print("Discovering services...")
         elif switch == QLowEnergyService.RemoteServiceDiscovered:
+            #check for treadmill:
+            is_treadmill = False
+            for chars in self.m_service.characteristics():
+                if chars.uuid() == QBluetoothUuid(0x2ACD):
+                    is_treadmill = True
+            if not is_treadmill:
+                self.m_control.disconnectFromDevice()
+                self.emitter.emit_central_output("Not a treadmill.")
+
             for chars in self.m_service.characteristics():
                 if chars.uuid() == QBluetoothUuid(0x2ACD):
                     self.ftms_data_char = self.m_service.characteristic(

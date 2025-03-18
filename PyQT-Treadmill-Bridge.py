@@ -122,17 +122,19 @@ class TreadmillGUI(QtWidgets.QWidget):
         self.sender().setDisabled(True)
         self.disconnect_btn.setDisabled(True)
         if self.peripheral_dongle is None:
-            self.thread[1] = central.BleCentral(local_device=QBluetoothAddress(self.treadmill_dongle))
+            self.thread[1] = central.BleCentral(local_device=QBluetoothAddress(self.treadmill_dongle), gui=self)
         else:
             self.thread[1] = central.BleCentral(local_device=QBluetoothAddress(self.treadmill_dongle),
-                                                blacklist_address=QBluetoothAddress(self.peripheral_dongle))
+                                                blacklist_address=QBluetoothAddress(self.peripheral_dongle),
+                                                gui=self)
 
-        self.thread[1].run()
         self.thread[1].emitter.ftms_td_signal.connect(self.ftms_td)
         self.thread[1].emitter.ftms_st_signal.connect(self.ftms_st)
         self.thread[1].emitter.ftms_ts_signal.connect(self.ftms_ts)
         self.thread[1].emitter.ftms_co_signal.connect(self.connected)
         self.thread[1].emitter.central_output.connect(self.received_output)
+        self.thread[1].run()
+
 
         if 2 not in self.thread:
             self.thread[2] = antstride.AntSend()
@@ -415,6 +417,27 @@ class TreadmillGUI(QtWidgets.QWidget):
             time.sleep(0.25)
             self.thread[1].update_ftms(bytearray([0x00]))
         self.running = False
+
+    def get_user_selection(self, ftms_devices):
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle("FTMS-Gerät auswählen")
+        layout = QtWidgets.QVBoxLayout(dialog)
+
+        combo_box = QtWidgets.QComboBox(dialog)
+        for device in ftms_devices:
+            combo_box.addItem(f"{device.name()} ({device.address().toString()})")
+        layout.addWidget(combo_box)
+
+        button_box = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        button_box.accepted.connect(dialog.accept)
+        button_box.rejected.connect(dialog.reject)
+        layout.addWidget(button_box)
+
+        if dialog.exec() == QtWidgets.QDialog.Accepted:
+            return combo_box.currentIndex()
+        elif dialog.exec() == QtWidgets.QDialog.Rejected:
+            return None
+        return None
 
     def closeEvent(self, event):
         self.ftms_connected = False
