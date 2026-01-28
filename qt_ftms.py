@@ -41,6 +41,7 @@ services = {0x180A: {0x2A29: [QByteArray.fromStdString("BLE_Bridge"),
                               QLowEnergyCharacteristic.PropertyType.Read |
                               QLowEnergyCharacteristic.PropertyType.Notify],
                      0x2AD9: [QByteArray(b'\x00'),                          # control point
-                              QLowEnergyCharacteristic.PropertyType.Write]
+                              QLowEnergyCharacteristic.PropertyType.Write |
+                              QLowEnergyCharacteristic.PropertyType.Indicate]
                      }
             }

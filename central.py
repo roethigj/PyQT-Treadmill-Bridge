@@ -9,13 +9,13 @@ from PySide6.QtBluetooth import (QBluetoothUuid,
                                  QBluetoothDeviceDiscoveryAgent,
                                  QLowEnergyConnectionParameters)
 from PySide6.QtCore import QByteArray, Signal, QThread, QLoggingCategory
-
+from datetime import datetime as DateTime
 
 class WriteEmitter(QThread):
     ftms_td_signal = Signal(bytearray)
     ftms_st_signal = Signal(bytearray)
     ftms_ts_signal = Signal(bytearray)
-    ftms_co_signal = Signal(bool)
+    ftms_co_signal = Signal(bool,bool)
     central_output = Signal(str)
 
     def __init__(self, parent=None,
@@ -37,11 +37,11 @@ class WriteEmitter(QThread):
     def emit_ftms_ts_signal(self, data):
         self.ftms_ts_signal.emit(data)
 
-    def emit_ftms_co_signal(self, data):
-        self.ftms_co_signal.emit(data)
+    def emit_ftms_co_signal(self, data_is, data_should):
+        self.ftms_co_signal.emit(data_is,data_should)
 
     def emit_central_output(self, data):
-        output = "Central: " + data
+        output = DateTime.now().strftime('%H:%M:%S') + " Central: " + data
         self.central_output.emit(output)
 
     def stop(self):
@@ -72,31 +72,32 @@ class BleCentral:
         # self.m_addressType = QLowEnergyController.RemoteAddressType.RandomAddress
 
         self.device_discovery_agent = QBluetoothDeviceDiscoveryAgent(self.local_device)
-        self.device_discovery_agent.setLowEnergyDiscoveryTimeout(4000)
-
         self.connection_parameters = QLowEnergyConnectionParameters()
-        self.connection_parameters.setIntervalRange(200, 2000)
-        self.connection_parameters.setLatency(300)
-        self.connection_parameters.setSupervisionTimeout(14500)
+        self.connection_parameters.setIntervalRange(24, 35)
+        self.connection_parameters.setLatency(0)
+        self.connection_parameters.setSupervisionTimeout(350)
 
         self.emitter = WriteEmitter(parent=None, runner=True)
 
     def run(self):
         # self.device_handler.set_device(None)
         self.emitter.start()
+        self.device_discovery_agent.setLowEnergyDiscoveryTimeout(8000)
         self.device_discovery_agent = QBluetoothDeviceDiscoveryAgent(self.local_device)
-        self.device_discovery_agent.setLowEnergyDiscoveryTimeout(4000)
+        self.device_discovery_agent.setLowEnergyDiscoveryTimeout(8000)
         self.device_discovery_agent.deviceDiscovered.connect(self.add_device)
         self.device_discovery_agent.finished.connect(self.scan_finished)
         self.device_discovery_agent.errorOccurred.connect(self.error_occurred)
 
-        self.device_discovery_agent.start(QBluetoothDeviceDiscoveryAgent.LowEnergyMethod)
+        self.device_discovery_agent.start()
 
     def error_occurred(self, error):
         self.emitter.emit_central_output(f"Discovery Error occurred: {error} - {self.m_control.errorString()} "
                                          f"- {self.device_discovery_agent.errorString()}")
-        if error == self.m_control.Error.ConnectionError:
-            self.emitter.emit_ftms_co_signal(False)
+        #if error == self.m_control.Error.ConnectionError:
+        self.emitter.emit_ftms_co_signal(False,True)
+        #else:
+        #    self.emitter.emit_ftms_co_signal(True,False)
 
     def add_device(self, device):
         if QBluetoothAddress(device.address()) == QBluetoothAddress(self.blacklist_address):
@@ -122,7 +123,7 @@ class BleCentral:
                         ftms_found = True
             if not ftms_found:
                 self.emitter.emit_central_output("FTMS device not found.")
-                self.emitter.emit_ftms_co_signal(False)
+                self.emitter.emit_ftms_co_signal(False,False)
         else:
             self.emitter.emit_central_output("No BT devices found.")
 
@@ -231,7 +232,7 @@ class BleCentral:
                     self.control_point_char = self.m_service.characteristic(
                         QBluetoothUuid(0x2AD9))
                     self.m_service.characteristicWritten.connect(self.write_success)
-            self.emitter.emit_ftms_co_signal(True)
+            self.emitter.emit_ftms_co_signal(True,True)
             self.emitter.emit_central_output("Connected")
 
     def update_ftms_value(self, c, value):
@@ -269,10 +270,15 @@ class BleCentral:
         self.m_service = None
 
     def controller_connected(self):
+        self.m_control.connected.connect(
+            lambda: self.m_control.requestConnectionUpdate(
+                self.connection_parameters
+            )
+        )
         self.m_control.discoverServices()
 
     def controller_disconnected(self):
-        self.emitter.emit_ftms_co_signal(False)
+        self.emitter.emit_ftms_co_signal(False,True)
 
     def service_discovered(self, gatt):
         if gatt == QBluetoothUuid(0x1826):
@@ -283,5 +289,42 @@ class BleCentral:
         # print("write success")
 
     def stop(self):
+        """Beendet alle Bluetooth-Verbindungen, Services, Discovery und Emitter."""
+        print("BleCentral: Stopping all Bluetooth components...")
+
+        # 1. Emitter stoppen
         self.emitter.stop()
-        self.disconnect_service()
+        self.emitter.wait(1000)  # Max 1s warten
+
+        # 2. Discovery Agent stoppen und löschen
+        if self.device_discovery_agent:
+            self.device_discovery_agent.stop()
+            self.device_discovery_agent.deleteLater()
+            self.device_discovery_agent = None
+            print("BleCentral: Discovery agent stopped.")
+
+        # 3. Controller trennen und löschen
+        if self.m_control:
+            if self.m_control.state() != QLowEnergyController.UnconnectedState:
+                self.m_control.disconnectFromDevice()
+            self.m_control.deleteLater()
+            self.m_control = None
+            print("BleCentral: Controller disconnected.")
+
+        # 4. Service löschen
+        if self.m_service:
+            self.m_service = None
+            print("BleCentral: Service deleted.")
+
+        # 5. Alle Characteristic-Referenzen löschen
+        self.ftms_data_char = None
+        self.ftms_status_char = None
+        self.training_status_char = None
+        self.control_point_char = None
+
+        # 6. Gerät und Devices zurücksetzen
+        self.m_currentDevice = None
+        self.remote_devices.clear()
+        self.m_foundFtmsService = False
+
+        print("BleCentral: All components stopped cleanly.")
